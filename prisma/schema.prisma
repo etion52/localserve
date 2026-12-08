@@ -1,0 +1,231 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==================== ENUMS ====================
+
+enum UserRole {
+  CUSTOMER
+  PROVIDER
+  ADMIN
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum BookingStatus {
+  REQUESTED
+  ACCEPTED
+  ON_THE_WAY
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH_ON_SERVICE
+  MOCK_ONLINE
+  STRIPE
+  RAZORPAY
+}
+
+enum PaymentStatus {
+  PENDING
+  HELD_IN_ESCROW
+  PAID
+  REFUNDED
+  FAILED
+}
+
+// ==================== MODELS ====================
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  phone        String?
+  passwordHash String?
+  role         UserRole @default(CUSTOMER)
+  avatarUrl    String?
+
+  // Default Customer Address & Coordinates
+  address   String?
+  city      String?
+  pincode   String?
+  latitude  Float?
+  longitude Float?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  providerProfile ProviderProfile?
+  bookings        Booking[]        @relation("CustomerBookings")
+  reviewsGiven    Review[]         @relation("CustomerReviews")
+}
+
+model ProviderProfile {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  businessName       String
+  bio                String?
+  experienceYears    Int                @default(0)
+  verificationStatus VerificationStatus @default(PENDING)
+  idDocumentUrl      String?
+
+  // Hyper-local Coverage Settings
+  baseAddress     String
+  city            String
+  pincode         String
+  latitude        Float
+  longitude       Float
+  serviceRadiusKm Int     @default(10)
+  isAvailable     Boolean @default(true)
+
+  // Aggregated Rating Stats
+  averageRating Float @default(0.0)
+  totalReviews  Int   @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  services Service[]
+  bookings Booking[]       @relation("ProviderBookings")
+  reviews  Review[]        @relation("ProviderReviews")
+  wallet   ProviderWallet?
+}
+
+model ServiceCategory {
+  id          String    @id @default(cuid())
+  name        String    @unique
+  slug        String    @unique
+  description String?
+  iconName    String?
+  services    Service[]
+}
+
+model Service {
+  id         String          @id @default(cuid())
+  providerId String
+  provider   ProviderProfile @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  categoryId String
+  category   ServiceCategory @relation(fields: [categoryId], references: [id])
+
+  title           String
+  description     String
+  basePrice       Decimal  @db.Decimal(10, 2)
+  durationMinutes Int      @default(60)
+  imageUrl        String?
+  isActive        Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  bookings Booking[]
+
+  @@index([categoryId])
+  @@index([providerId])
+}
+
+model Booking {
+  id         String          @id @default(cuid())
+  customerId String
+  customer   User            @relation("CustomerBookings", fields: [customerId], references: [id])
+  providerId String
+  provider   ProviderProfile @relation("ProviderBookings", fields: [providerId], references: [id])
+  serviceId  String
+  service    Service         @relation(fields: [serviceId], references: [id])
+
+  scheduledDate DateTime
+  timeSlot      String // e.g. "10:00 AM - 11:00 AM"
+  status        BookingStatus @default(REQUESTED)
+
+  // Service Delivery Location
+  serviceAddress String
+  latitude       Float?
+  longitude      Float?
+  customerNotes  String?
+
+  // Doorstep Verification OTPs
+  startOtp String?
+  endOtp   String?
+
+  // Pricing Snapshot
+  totalAmount Decimal @db.Decimal(10, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  transaction Transaction?
+  review      Review?
+
+  @@index([customerId])
+  @@index([providerId])
+  @@index([status])
+}
+
+// ==================== PAYMENT-READY LEDGER ====================
+
+model Transaction {
+  id        String  @id @default(cuid())
+  bookingId String  @unique
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  grossAmount   Decimal @db.Decimal(10, 2)
+  platformFee   Decimal @db.Decimal(10, 2) // e.g., 15% commission
+  providerShare Decimal @db.Decimal(10, 2) // e.g., 85% payout
+
+  method        PaymentMethod @default(MOCK_ONLINE)
+  status        PaymentStatus @default(PENDING)
+  gatewayName   String?       // e.g. "MOCK", later "RAZORPAY" or "STRIPE"
+  gatewayTxnId  String?       // External payment gateway reference ID
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ProviderWallet {
+  id         String          @id @default(cuid())
+  providerId String          @unique
+  provider   ProviderProfile @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  availableBalance Decimal @default(0.00) @db.Decimal(10, 2)
+  pendingEscrow    Decimal @default(0.00) @db.Decimal(10, 2)
+  totalEarned      Decimal @default(0.00) @db.Decimal(10, 2)
+
+  updatedAt DateTime @updatedAt
+}
+
+// ==================== MULTI-DIMENSIONAL REVIEWS ====================
+
+model Review {
+  id         String          @id @default(cuid())
+  bookingId  String          @unique
+  booking    Booking         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  customerId String
+  customer   User            @relation("CustomerReviews", fields: [customerId], references: [id])
+  providerId String
+  provider   ProviderProfile @relation("ProviderReviews", fields: [providerId], references: [id])
+
+  punctualityRating Int // 1 to 5
+  qualityRating     Int // 1 to 5
+  valueRating       Int // 1 to 5
+  overallRating     Float
+
+  comment   String?
+  photoUrls String[]
+
+  createdAt DateTime @default(now())
+}
